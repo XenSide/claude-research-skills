@@ -178,22 +178,30 @@ def _session_rejected(resp) -> bool:
     return "/login" in resp.url or resp.status_code in (401, 403)
 
 
-def _get(url: str, **kwargs):
-    global _refresh_attempted
-    resp = cffi_requests.get(url, impersonate=IMPERSONATE, headers=_headers(), timeout=15, **kwargs)
+def _fetch(url: str, html: bool, **kwargs):
+    headers = _headers()
+    if html:
+        # A page load: the impersonated browser's own Accept and Sec-Fetch headers, not the JSON ones.
+        headers = {"Cookie": headers["Cookie"]}
+    resp = cffi_requests.get(url, impersonate=IMPERSONATE, headers=headers, timeout=15, **kwargs)
     _stop_if_blocked(resp)
+    return resp
+
+
+def _get(url: str, html: bool = False, **kwargs):
+    global _refresh_attempted
+    resp = _fetch(url, html, **kwargs)
     if _session_rejected(resp) and not _refresh_attempted:
         _refresh_attempted = True
         print("Reddit rejected the saved session, refreshing from Firefox...", file=sys.stderr)
         print(refresh(), file=sys.stderr)
-        resp = cffi_requests.get(url, impersonate=IMPERSONATE, headers=_headers(), timeout=15, **kwargs)
-        _stop_if_blocked(resp)
+        resp = _fetch(url, html, **kwargs)
     if _session_rejected(resp):
         sys.exit(f"Reddit still rejects the session after refresh (HTTP {resp.status_code}). "
                  f"Log in to Reddit in Firefox and retry.")
     if resp.status_code != 200:
         sys.exit(f"Reddit returned HTTP {resp.status_code} for {resp.url}")
-    return resp.json()
+    return resp.text if html else resp.json()
 
 
 def _clean(text: str | None) -> str:
@@ -216,30 +224,54 @@ def _date(ts: float) -> str:
 
 # --- Commands ---
 
+def _first(pattern: str, text: str, default: str = "") -> str:
+    m = re.search(pattern, text, re.S)
+    return m.group(1) if m else default
+
+
+def parse_search(page: str) -> list[dict]:
+    """Post results from old.reddit's HTML search page (subreddit results and the sidebar are left out)."""
+    results = []
+    for block in page.split('<div class=" search-result search-result-link')[1:]:
+        body = _first(r'class="search-result-body">(.*?)</div>', block)
+        results.append({
+            "title": _clean(re.sub(r"<[^>]+>", "", _first(r'class="search-title[^"]*"\s*>(.*?)</a>', block))),
+            "permalink": unescape(_first(r'<a href="([^"]+)" class="search-title', block)),
+            "subreddit": _first(r'class="search-subreddit-link[^"]*"\s*>r/([^<]+)</a>', block),
+            "score": _first(r'class="search-score">(-?[\d,]+)', block, "0"),
+            "comments": _first(r'class="search-comments[^"]*"\s*>([\d,]+)', block, "0"),
+            "date": _first(r'<time[^>]+datetime="(\d{4}-\d\d-\d\d)', block),
+            "snippet": re.sub(r"\s+", " ", _clean(re.sub(r"<[^>]+>", " ", body)))[:300],
+            "link": unescape(_first(r'<a href="([^"]+)" class="search-link', block)),
+        })
+    return results
+
+
 def search(query: str, sub: str, sort: str, time_filter: str, limit: int) -> str:
-    params = {"q": query, "sort": sort, "t": time_filter, "limit": str(max(1, min(25, limit)))}
+    limit = max(1, min(25, limit))
+    # No "limit" param: the page then lists fewer posts than asked (2 of 3), so take its default 25 and cut.
+    params = {"q": query, "sort": sort, "t": time_filter}
+    # search.json answers "blocked by network security" even to a logged-in session, from any IP, while the
+    # HTML search page works (2026-12-01), so search reads the page. Threads still come from .json.
     if sub:
-        url = f"https://old.reddit.com/r/{sub}/search.json"
+        url = f"https://old.reddit.com/r/{sub}/search"
         params["restrict_sr"] = "on"
     else:
-        url = "https://old.reddit.com/search.json"
+        url = "https://old.reddit.com/search"
 
-    children = _get(url, params=params).get("data", {}).get("children", [])
-    if not children:
+    results = parse_search(_get(url, html=True, params=params))[:limit]
+    if not results:
         return "No results."
 
     out = []
-    for i, child in enumerate(children, 1):
-        d = child["data"]
-        out.append(f"{i}. {_clean(d.get('title'))}")
-        out.append(f"   r/{d.get('subreddit', '')} | {d.get('score', 0)} pts | "
-                   f"{d.get('num_comments', 0)} comments | {_date(d.get('created_utc', 0))}")
-        out.append(f"   https://old.reddit.com{d.get('permalink', '')}")
-        snippet = _clean(d.get("selftext"))[:300].replace("\n", " ")
-        if snippet:
-            out.append(f"   {snippet}")
-        elif not d.get("is_self"):
-            out.append(f"   link: {d.get('url', '')}")
+    for i, d in enumerate(results, 1):
+        out.append(f"{i}. {d['title']}")
+        out.append(f"   r/{d['subreddit']} | {d['score']} pts | {d['comments']} comments | {d['date']}")
+        out.append(f"   {d['permalink']}")
+        if d["snippet"]:
+            out.append(f"   {d['snippet']}")
+        elif d["link"]:
+            out.append(f"   link: {d['link']}")
         out.append("")
     return "\n".join(out)
 
