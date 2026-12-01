@@ -9,6 +9,7 @@ Uses curl_cffi with browser impersonation to read public Reddit pages.
 import argparse
 import ctypes
 import ctypes.wintypes
+import json
 import os
 import re
 import shutil
@@ -247,6 +248,28 @@ def parse_search(page: str) -> list[dict]:
     return results
 
 
+def parse_comment_search(page: str) -> list[dict]:
+    """Comment results from www.reddit.com's search page with type=comments."""
+    results = []
+    for block in page.split('data-testid="search-sdui-comment-unit"')[1:]:
+        ctx = json.loads(unescape(_first(r'data-faceplate-tracking-context="([^"]+)"', block, "{}")))
+        # The unit shows the thread first (its date, title), then the comment: read comment fields from there on.
+        comment = block[block.find('data-testid="search-comment-content"'):]
+        body = _first(r'-post-rtjson-content"[^>]*>(.*?)</div>', comment)
+        results.append({
+            "thread": _clean(ctx.get("post", {}).get("title")),
+            "subreddit": ctx.get("subreddit", {}).get("name", ""),
+            "thread_comments": _first(r'number="(\d+)"[^>]*></faceplate-number> comments?', block, "0"),
+            # The hover card's label, not the profile link: some authors' links are href="#".
+            "author": _first(r'data-id="user-hover-card" label="([^"]+) details"', comment, "[deleted]"),
+            "score": _first(r'number="(-?\d+)"[^>]*></faceplate-number> votes?', comment, "0"),
+            "date": _first(r'<faceplate-timeago[^>]+ts="(\d{4}-\d\d-\d\d)', comment),
+            "permalink": "https://old.reddit.com" + _first(r'href="(/r/[^"]+/comments/[^"]+)"', comment),
+            "body": re.sub(r"\s+", " ", _clean(re.sub(r"<[^>]+>", " ", body)))[:300],
+        })
+    return results
+
+
 def search(query: str, sub: str, sort: str, time_filter: str, limit: int) -> str:
     limit = max(1, min(25, limit))
     # No "limit" param: the page then lists fewer posts than asked (2 of 3), so take its default 25 and cut.
@@ -258,13 +281,18 @@ def search(query: str, sub: str, sort: str, time_filter: str, limit: int) -> str
         params["restrict_sr"] = "on"
     else:
         url = "https://old.reddit.com/search"
+    posts = parse_search(_get(url, html=True, params=params))[:limit]
 
-    results = parse_search(_get(url, html=True, params=params))[:limit]
-    if not results:
+    # old.reddit searches posts only (title and body); comments are searched on www.reddit.com.
+    cparams = {"q": query, "type": "comments", "sort": sort if sort in ("top", "new") else "relevance",
+               "t": time_filter}
+    curl = f"https://www.reddit.com/r/{sub}/search/" if sub else "https://www.reddit.com/search/"
+    comments = parse_comment_search(_get(curl, html=True, params=cparams))[:limit]
+
+    if not posts and not comments:
         return "No results."
-
-    out = []
-    for i, d in enumerate(results, 1):
+    out = [f"## Posts ({len(posts)})", ""]
+    for i, d in enumerate(posts, 1):
         out.append(f"{i}. {d['title']}")
         out.append(f"   r/{d['subreddit']} | {d['score']} pts | {d['comments']} comments | {d['date']}")
         out.append(f"   {d['permalink']}")
@@ -272,6 +300,13 @@ def search(query: str, sub: str, sort: str, time_filter: str, limit: int) -> str
             out.append(f"   {d['snippet']}")
         elif d["link"]:
             out.append(f"   link: {d['link']}")
+        out.append("")
+    out += [f"## Comments ({len(comments)})", ""]
+    for i, d in enumerate(comments, 1):
+        out.append(f"c{i}. in \"{d['thread']}\" ({d['thread_comments']} comments)")
+        out.append(f"   r/{d['subreddit']} | u/{d['author']} | {d['score']} pts | {d['date']}")
+        out.append(f"   {d['permalink']}")
+        out.append(f"   {d['body']}")
         out.append("")
     return "\n".join(out)
 
