@@ -34,30 +34,16 @@ assert got == [
      "snippet": "", "link": "https://example.com/a?b=1&c=2"},
 ], got
 
-# Trimmed from www.reddit.com/r/<sub>/search/?type=comments: thread date and votes come before and after the
-# comment's own, and an author whose profile link is href="#" is named only by the hover card.
-COMMENTS = """
-<div class="flex" data-testid="search-sdui-comment-unit">
-<search-telemetry-tracker data-faceplate-tracking-context="{&quot;comment&quot;:{&quot;id&quot;:&quot;t1_ccc&quot;},&quot;post&quot;:{&quot;id&quot;:&quot;t3_aaa&quot;,&quot;title&quot;:&quot;Altar &amp;amp; potion bug&quot;},&quot;subreddit&quot;:{&quot;name&quot;:&quot;Aion2&quot;}}">
-<a href="/r/Aion2/comments/aaa/altar_bug/">x</a></search-telemetry-tracker>
-<faceplate-timeago ts="2026-10-10T08:00:00.000000+0000" short></faceplate-timeago>
-<div data-testid="search-comment-content" class="p-md">
-<faceplate-hovercard data-id="user-hover-card" label="Some_User details" mouse-only><a href="#">Some_User</a></faceplate-hovercard>
-<faceplate-timeago ts="2026-10-12T09:00:00.000000+0000" short></faceplate-timeago>
-<a href="/r/Aion2/comments/aaa/altar_bug/ccc/"></a>
-<div id="search-comment-t1_ccc-post-rtjson-content" class="i18n"><p>Do another side
-quest and the &quot;F&quot; prompt shows.</p></div>
-<span><faceplate-number number="-2" pretty></faceplate-number> votes</span>
-</div>
-<a href="/r/Aion2/comments/aaa/altar_bug/">Go To Thread</a>
-<div data-testid="search-counter-row"><span><faceplate-number number="3" pretty></faceplate-number> votes</span>
-<span><faceplate-number number="6" pretty></faceplate-number> comments</span></div>
-</div>
-"""
-got = reddit.parse_comment_search(COMMENTS)
-assert got == [
-    {"thread": "Altar & potion bug", "subreddit": "Aion2", "thread_comments": "6", "author": "Some_User",
-     "score": "-2", "date": "2026-10-12", "permalink": "https://old.reddit.com/r/Aion2/comments/aaa/altar_bug/ccc/",
-     "body": 'Do another side quest and the "F" prompt shows.'},
-], got
+# A thread's .json: the sticky bot comment, a deleted comment and a "more" stub are left out, and n caps the rest.
+THREAD = [{}, {"data": {"children": [
+    {"kind": "t1", "data": {"author": "AutoModerator", "score": 1, "stickied": True, "body": "Read the rules"}},
+    {"kind": "t1", "data": {"author": "a", "score": 5, "body": "Do another side\nquest &amp; press F."}},
+    {"kind": "t1", "data": {"author": "[deleted]", "score": 2, "body": "[removed]"}},
+    {"kind": "t1", "data": {"author": "b", "score": -1, "body": "x" * 400}},
+    {"kind": "t1", "data": {"author": "c", "score": 0, "body": "third"}},
+    {"kind": "more", "data": {"count": 9}},
+]}}]
+got = reddit.top_comments(THREAD, 2)
+assert got == [{"author": "a", "score": 5, "body": "Do another side quest & press F."},
+               {"author": "b", "score": -1, "body": "x" * 300}], got
 print("ok")
